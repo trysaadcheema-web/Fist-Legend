@@ -396,7 +396,7 @@ fun CharacterSelectScreen(
                 Text(def.name.uppercase(), color = def.accent, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                 Text(def.style.title, color = Color.White, fontSize = 14.sp)
                 Spacer(Modifier.height(4.dp))
-                Text(def.style.desc, color = Color(0xFFAAAA BB).let { Color(0xFFAAAABB) }, fontSize = 12.sp)
+                Text(def.style.desc, color = Color(0xFFAAAABB), fontSize = 12.sp)
                 Spacer(Modifier.height(12.dp))
                 StatRow("Speed", def.speed / 1.3f, def.accent)
                 StatRow("Power", def.power / 1.3f, def.accent)
