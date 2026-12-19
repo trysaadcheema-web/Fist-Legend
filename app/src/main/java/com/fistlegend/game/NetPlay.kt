@@ -6,9 +6,8 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.PrintWriter
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -27,9 +26,15 @@ class NetMessage(
     val name: String = "",
     val charId: String = "",
     val ready: Boolean = false,
-    val ping: Boolean = false
+    val ping: Boolean = false,
+    val grab: Boolean = false,
+    val weapon: Boolean = false,
+    val resultWinner: Int = 0,
+    val jump: Boolean = false,
+    val paused: Boolean = false
 ) {
     fun encode(): String = listOf(
+        "FL1",
         if (left) 1 else 0,
         if (right) 1 else 0,
         if (punch) 1 else 0,
@@ -39,24 +44,36 @@ class NetMessage(
         name.replace("|", "_").replace("\n", " "),
         charId,
         if (ready) 1 else 0,
-        if (ping) 1 else 0
+        if (ping) 1 else 0,
+        if (grab) 1 else 0,
+        if (weapon) 1 else 0,
+        resultWinner.coerceIn(0, 2),
+        if (jump) 1 else 0,
+        if (paused) 1 else 0
     ).joinToString("|")
 
     companion object {
+        const val PROTOCOL_VERSION = 1
+
         fun decode(s: String): NetMessage {
             val p = s.split("|")
-            if (p.size < 10) return NetMessage()
+            if (p.size < 11 || p[0] != "FL$PROTOCOL_VERSION") return NetMessage()
             return NetMessage(
-                left = p[0] == "1",
-                right = p[1] == "1",
-                punch = p[2] == "1",
-                kick = p[3] == "1",
-                block = p[4] == "1",
-                special = p[5] == "1",
-                name = p[6],
-                charId = p[7],
-                ready = p[8] == "1",
-                ping = p[9] == "1"
+                left = p[1] == "1",
+                right = p[2] == "1",
+                punch = p[3] == "1",
+                kick = p[4] == "1",
+                block = p[5] == "1",
+                special = p[6] == "1",
+                name = p[7],
+                charId = p[8],
+                ready = p[9] == "1",
+                ping = p[10] == "1",
+                grab = p.getOrNull(11) == "1",
+                weapon = p.getOrNull(12) == "1",
+                resultWinner = p.getOrNull(13)?.toIntOrNull()?.coerceIn(0, 2) ?: 0,
+                jump = p.getOrNull(14) == "1",
+                paused = p.getOrNull(15) == "1"
             )
         }
     }
@@ -70,8 +87,8 @@ interface NetLink {
 }
 
 class TcpNetLink(private val socket: Socket) : NetLink {
-    private val writer = PrintWriter(socket.getOutputStream(), true)
-    private val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+    private val writer = DataOutputStream(socket.getOutputStream())
+    private val reader = DataInputStream(socket.getInputStream())
     private val exec = Executors.newSingleThreadExecutor()
     @Volatile private var latest: NetMessage? = null
     private val alive = AtomicBoolean(true)
@@ -80,8 +97,7 @@ class TcpNetLink(private val socket: Socket) : NetLink {
         exec.execute {
             try {
                 while (alive.get()) {
-                    val line = reader.readLine() ?: break
-                    latest = NetMessage.decode(line)
+                    latest = NetMessage.decode(reader.readUTF())
                 }
             } catch (_: Exception) {
             } finally {
@@ -90,8 +106,8 @@ class TcpNetLink(private val socket: Socket) : NetLink {
         }
     }
 
-    override fun send(msg: NetMessage) {
-        try { if (alive.get()) writer.println(msg.encode()) } catch (_: Exception) { alive.set(false) }
+    @Synchronized override fun send(msg: NetMessage) {
+        try { if (alive.get()) { writer.writeUTF(msg.encode()); writer.flush() } } catch (_: Exception) { alive.set(false) }
     }
     override fun readLatest(): NetMessage? = latest
     override fun close() { alive.set(false); try { socket.close() } catch (_: Exception) {}; exec.shutdownNow() }
@@ -146,8 +162,8 @@ fun getLocalIp(): String {
 
 // Bluetooth
 class BtNetLink(private val socket: BluetoothSocket) : NetLink {
-    private val writer = PrintWriter(socket.outputStream, true)
-    private val reader = BufferedReader(InputStreamReader(socket.inputStream))
+    private val writer = DataOutputStream(socket.outputStream)
+    private val reader = DataInputStream(socket.inputStream)
     private val exec = Executors.newSingleThreadExecutor()
     @Volatile private var latest: NetMessage? = null
     private val alive = AtomicBoolean(true)
@@ -155,13 +171,12 @@ class BtNetLink(private val socket: BluetoothSocket) : NetLink {
         exec.execute {
             try {
                 while (alive.get()) {
-                    val line = reader.readLine() ?: break
-                    latest = NetMessage.decode(line)
+                    latest = NetMessage.decode(reader.readUTF())
                 }
             } catch (_: Exception) {} finally { alive.set(false) }
         }
     }
-    override fun send(msg: NetMessage) { try { if (alive.get()) writer.println(msg.encode()) } catch (_: Exception) { alive.set(false) } }
+    @Synchronized override fun send(msg: NetMessage) { try { if (alive.get()) { writer.writeUTF(msg.encode()); writer.flush() } } catch (_: Exception) { alive.set(false) } }
     override fun readLatest(): NetMessage? = latest
     override fun close() { alive.set(false); try { socket.close() } catch (_: Exception) {}; exec.shutdownNow() }
     override fun isConnected(): Boolean = alive.get()

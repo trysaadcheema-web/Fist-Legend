@@ -20,12 +20,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,8 +40,17 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.max
+
+val LocalFlScale = compositionLocalOf { 1f }
+
+@Composable
+fun FlScaleProvider(scale: Float, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalFlScale provides scale.coerceIn(.8f, 1.35f), content = content)
+}
 
 /** Design tokens for the whole app. */
 object FL {
@@ -132,10 +144,11 @@ fun PrimaryButton(
     enabled: Boolean = true,
     subtitle: String? = null
 ) {
+    val uiScale = LocalFlScale.current
     val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
-            .height(58.dp)
+            .heightIn(min = max(44f, 48f * uiScale).dp)
             .clip(shape)
             .background(
                 if (enabled) Brush.horizontalGradient(
@@ -147,24 +160,26 @@ fun PrimaryButton(
             .padding(horizontal = 22.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text(
                     text,
                     color = if (enabled) FL.Text else FL.Dim2,
-                    fontSize = 17.sp,
+                    fontSize = 17.sp * uiScale,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 2.sp
+                    letterSpacing = 2.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (subtitle != null) {
-                    Text(subtitle, color = FL.Dim, fontSize = 11.sp)
+                    Text(subtitle, color = FL.Dim, fontSize = 11.sp * uiScale, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.width(14.dp))
             Text(
                 "›",
                 color = if (enabled) accent else FL.Dim2,
-                fontSize = 24.sp,
+                fontSize = 24.sp * uiScale,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -173,18 +188,19 @@ fun PrimaryButton(
 
 @Composable
 fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val uiScale = LocalFlScale.current
     val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .height(46.dp)
+            .height(max(44f, 46f * uiScale).dp)
             .clip(shape)
             .background(Color(0x22FFFFFF))
             .border(1.dp, Color(0x33FFFFFF), shape)
             .clickable { onClick() }
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp * uiScale),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = FL.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+        Text(text, color = FL.Text, fontSize = 13.sp * uiScale, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp * uiScale, maxLines = 1)
     }
 }
 
@@ -195,6 +211,7 @@ fun CardSurface(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val uiScale = LocalFlScale.current
     val shape = RoundedCornerShape(18.dp)
     val base = modifier
         .clip(shape)
@@ -204,29 +221,30 @@ fun CardSurface(
         .border(1.dp, accent.copy(alpha = 0.45f), shape)
     val handler = onClick
     val finalModifier = if (handler != null) base.clickable { handler() } else base
-    Column(modifier = finalModifier.padding(16.dp), content = content)
+    Column(modifier = finalModifier.padding(16.dp * uiScale), content = content)
 }
 
 @Composable
 fun ScreenTitle(title: String, kicker: String? = null) {
+    val uiScale = LocalFlScale.current
     Column {
         if (kicker != null) {
             Text(
                 kicker.uppercase(),
                 color = FL.Ember,
-                fontSize = 10.sp,
-                letterSpacing = 3.sp,
+                fontSize = 10.sp * uiScale,
+                letterSpacing = 3.sp * uiScale,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(4.dp * uiScale))
         }
         Text(
             title,
             style = TextStyle(
                 color = FL.Text,
-                fontSize = 30.sp,
+                fontSize = 30.sp * uiScale,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.sp,
+                letterSpacing = 1.sp * uiScale,
                 shadow = Shadow(FL.Ember.copy(alpha = 0.55f), blurRadius = 22f)
             )
         )

@@ -17,7 +17,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Android SDK is preinstalled on ubuntu-latest runners
       - name: Install SDK platform and build-tools
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -31,6 +30,9 @@ jobs:
 
       - name: Build debug APK
         run: gradle assembleDebug
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

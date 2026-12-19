@@ -1,4 +1,4 @@
-package com.fistlegend.game
+package com.fistlegend.game.game.engine
 
 import kotlin.math.abs
 import kotlin.math.cos
@@ -139,6 +139,16 @@ class FighterSkeleton {
                 out[Sk.LEAN] += 3f + abs(s) * 2f
                 out[Sk.HEAD] -= 2f
             }
+            Action.JUMP -> {
+                val t = (1f - smooth(p, 0f, 1f)).coerceIn(0f, 1f)
+                out[Sk.LEAN] = -4f - t * 6f
+                out[Sk.F_HIP] = 34f + t * 8f
+                out[Sk.B_HIP] = -24f - t * 8f
+                out[Sk.F_KNEE] = 72f
+                out[Sk.B_KNEE] = 66f
+                out[Sk.F_SHOULDER] = 16f
+                out[Sk.B_SHOULDER] = -4f
+            }
             Action.PUNCH -> {
                 // 0 .. 0.26 windup, 0.26 .. 0.46 strike, 0.54 .. 1 recover
                 val t1 = smooth(p, 0f, 0.24f)
@@ -224,6 +234,27 @@ class FighterSkeleton {
                 blend(out, tA, t1)
                 blend(out, tB, t2 * (1f - t3))
             }
+            Action.GRAB -> {
+                val windup = smooth(p, 0f, .32f)
+                val reach = smooth(p, .32f, .52f) * (1f - smooth(p, .66f, 1f))
+                out[Sk.LEAN] = 4f + reach * 20f
+                out[Sk.F_SHOULDER] = 25f + reach * 48f
+                out[Sk.F_ELBOW] = 120f - reach * 90f
+                out[Sk.B_SHOULDER] = 12f + reach * 38f
+                out[Sk.B_ELBOW] = 132f - reach * 75f
+                out[Sk.F_HIP] += windup * 5f
+            }
+            Action.WEAPON -> {
+                val draw = smooth(p, 0f, .30f)
+                val swing = smooth(p, .30f, .50f) * (1f - smooth(p, .62f, 1f))
+                out[Sk.LEAN] = -8f + swing * 24f
+                out[Sk.B_SHOULDER] = -12f + draw * 62f + swing * 58f
+                out[Sk.B_ELBOW] = 92f - swing * 76f
+                out[Sk.F_SHOULDER] = 28f + swing * 32f
+                out[Sk.F_ELBOW] = 132f - swing * 54f
+                out[Sk.F_HIP] -= swing * 16f
+                out[Sk.B_HIP] -= swing * 10f
+            }
             Action.BLOCK -> {
                 out[Sk.F_SHOULDER] = 26f
                 out[Sk.F_ELBOW] = 148f
@@ -304,6 +335,27 @@ class FighterSkeleton {
                 o[Sk.F_SHOULDER] = 32f; o[Sk.F_ELBOW] = 86f
                 o[Sk.B_HIP] = -26f; o[Sk.B_KNEE] = 20f
                 o[Sk.F_HIP] = 22f; o[Sk.F_KNEE] = 18f
+            }
+            FightStyle.TAEKWONDO -> {
+                o[Sk.LEAN] = -2f; o[Sk.HEAD] = -1f
+                o[Sk.B_SHOULDER] = 18f; o[Sk.B_ELBOW] = 112f
+                o[Sk.F_SHOULDER] = 42f; o[Sk.F_ELBOW] = 100f
+                o[Sk.B_HIP] = -34f; o[Sk.B_KNEE] = 30f
+                o[Sk.F_HIP] = 28f; o[Sk.F_KNEE] = 24f
+            }
+            FightStyle.JUDO -> {
+                o[Sk.LEAN] = 10f; o[Sk.HEAD] = 2f
+                o[Sk.B_SHOULDER] = 46f; o[Sk.B_ELBOW] = 92f
+                o[Sk.F_SHOULDER] = 62f; o[Sk.F_ELBOW] = 86f
+                o[Sk.B_HIP] = -18f; o[Sk.B_KNEE] = 29f
+                o[Sk.F_HIP] = 17f; o[Sk.F_KNEE] = 28f
+            }
+            FightStyle.CAPOEIRA -> {
+                o[Sk.LEAN] = 12f; o[Sk.HEAD] = 4f
+                o[Sk.B_SHOULDER] = -8f; o[Sk.B_ELBOW] = 118f
+                o[Sk.F_SHOULDER] = 52f; o[Sk.F_ELBOW] = 72f
+                o[Sk.B_HIP] = -38f; o[Sk.B_KNEE] = 34f
+                o[Sk.F_HIP] = 32f; o[Sk.F_KNEE] = 31f
             }
         }
     }

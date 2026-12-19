@@ -1,5 +1,11 @@
 package com.fistlegend.game
 
+import com.fistlegend.game.game.engine.Action
+import com.fistlegend.game.game.engine.Arena
+import com.fistlegend.game.game.engine.FighterDef
+import com.fistlegend.game.game.engine.FighterState
+import com.fistlegend.game.game.engine.GameEngine
+
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -314,7 +320,12 @@ class FighterPainter(private val def: FighterDef) {
         val trim = lit(def.trim)
         val glove = lit(def.glove)
         val hair = lit(def.hair)
-        val boot = lit(Color(0xFF15151E))
+        val boot = lit(if (def.equipmentId == "mountain_boots" || def.equipmentId?.startsWith("shoes_") == true) def.trim else Color(0xFF15151E))
+        val bodyWidth = when (def.bodyType) {
+            com.fistlegend.game.game.engine.BodyType.LEAN -> .86f
+            com.fistlegend.game.game.engine.BodyType.HEAVY -> 1.18f
+            com.fistlegend.game.game.engine.BodyType.BALANCED -> 1f
+        }
 
         with (scope) {
             // ---- ground shadow
@@ -331,21 +342,29 @@ class FighterPainter(private val def: FighterDef) {
                 drawCircle(auraBrush, radius = 96f * s, center = Offset(0f, -70f * s), alpha = 0.35f + 0.35f * pulse)
             }
 
+            if (def.equipmentId == "dojo_banner" || def.equipmentId?.startsWith("back_accessory_") == true) {
+                val cape = Path().apply {
+                    moveTo(X(J.B_SHOULDER), Y(J.B_SHOULDER)); lineTo(X(J.B_SHOULDER) - 17f * s, Y(J.B_SHOULDER) + 42f * s)
+                    lineTo(X(J.PELVIS) - 5f * s, Y(J.PELVIS)); lineTo(X(J.PELVIS) + 2f * s, Y(J.PELVIS) - 24f * s); close()
+                }
+                drawPath(cape, def.trim.copy(alpha = .76f))
+            }
+
             // ---- back leg
-            capsule(P(J.B_HIP), P(J.B_KNEE), 16f * s, clothBack)
-            capsule(P(J.B_KNEE), P(J.B_FOOT), 12.5f * s, clothBack)
+            capsule(P(J.B_HIP), P(J.B_KNEE), 16f * s * bodyWidth, clothBack)
+            capsule(P(J.B_KNEE), P(J.B_FOOT), 12.5f * s * bodyWidth, clothBack)
             foot(P(J.B_FOOT), s, shade(boot))
 
             // ---- back arm
-            capsule(P(J.B_SHOULDER), P(J.B_ELBOW), 12f * s, skinBack)
-            capsule(P(J.B_ELBOW), P(J.B_HAND), 10f * s, skinBack)
-            fist(P(J.B_HAND), 7f * s, shade(def.glove))
+            capsule(P(J.B_SHOULDER), P(J.B_ELBOW), 12f * s * bodyWidth, skinBack)
+            capsule(P(J.B_ELBOW), P(J.B_HAND), 10f * s * bodyWidth, skinBack)
+            fist(P(J.B_HAND), 7f * s * bodyWidth, shade(def.glove))
 
             // ---- torso
             val chest = P(J.CHEST)
             val pelvis = P(J.PELVIS)
-            val shW = 14.5f * s
-            val hipW = 11f * s
+            val shW = 14.5f * s * bodyWidth
+            val hipW = 11f * s * bodyWidth
             val midY = (chest.y + pelvis.y) * 0.5f
             torso.reset()
             torso.moveTo(chest.x - shW, chest.y)
@@ -396,7 +415,7 @@ class FighterPainter(private val def: FighterDef) {
             capsule(P(J.NECK), P(J.CHEST), 9.5f * s, skin)
 
             val head = P(J.HEAD)
-            val hr = 13.5f * s
+            val hr = 13.5f * s * (if (def.bodyType == com.fistlegend.game.game.engine.BodyType.HEAVY) 1.05f else 1f)
             drawCircle(Color(0x99040509), hr + 1.6f * s, head)
             drawCircle(headBrush, hr, head)
 
@@ -498,16 +517,48 @@ class FighterPainter(private val def: FighterDef) {
                     drawPath(spikes, hair)
                 }
             }
+            if (def.equipmentId?.startsWith("head_accessory_") == true) {
+                drawLine(def.trim, Offset(head.x - hr * 0.86f, head.y - hr * 0.48f), Offset(head.x + hr * 0.86f, head.y - hr * 0.50f), strokeWidth = 4.2f * s, cap = StrokeCap.Round)
+                drawCircle(def.trim, 2.2f * s, Offset(head.x + hr * 0.72f, head.y - hr * 0.52f))
+            }
 
             // ---- front leg
-            capsule(P(J.F_HIP), P(J.F_KNEE), 16f * s, cloth)
-            capsule(P(J.F_KNEE), P(J.F_FOOT), 12.5f * s, cloth)
+            capsule(P(J.F_HIP), P(J.F_KNEE), 16f * s * bodyWidth, cloth)
+            capsule(P(J.F_KNEE), P(J.F_FOOT), 12.5f * s * bodyWidth, cloth)
             foot(P(J.F_FOOT), s, boot)
 
             // ---- front arm
-            capsule(P(J.F_SHOULDER), P(J.F_ELBOW), 12f * s, skin)
-            capsule(P(J.F_ELBOW), P(J.F_HAND), 10f * s, skin)
-            fist(P(J.F_HAND), 7.2f * s, glove)
+            capsule(P(J.F_SHOULDER), P(J.F_ELBOW), 12f * s * bodyWidth, skin)
+            capsule(P(J.F_ELBOW), P(J.F_HAND), 10f * s * bodyWidth, skin)
+            fist(P(J.F_HAND), 7.2f * s * bodyWidth, glove)
+
+            // Equipped training props are stylized and use soft edges, without graphic impact detail.
+            val weaponHand = P(J.F_HAND)
+            when (def.weaponId ?: def.equipmentId) {
+                "practice_staff", "short_staff" -> {
+                    val length = if (def.equipmentId == "short_staff") 30f else 55f
+                    drawLine(Color(0xFF25170F), Offset(weaponHand.x - 5f * s, weaponHand.y + 13f * s), Offset(weaponHand.x + length * s, weaponHand.y - 48f * s), strokeWidth = 9f * s, cap = StrokeCap.Round)
+                    drawLine(Color(0xFFB97842), Offset(weaponHand.x - 5f * s, weaponHand.y + 13f * s), Offset(weaponHand.x + length * s, weaponHand.y - 48f * s), strokeWidth = 5f * s, cap = StrokeCap.Round)
+                }
+                "tonfa_pair" -> {
+                    drawLine(Color(0xFFB97842), weaponHand, Offset(weaponHand.x + 32f * s, weaponHand.y - 7f * s), strokeWidth = 7f * s, cap = StrokeCap.Round)
+                    drawLine(Color(0xFFD8A064), Offset(weaponHand.x + 12f * s, weaponHand.y - 15f * s), Offset(weaponHand.x + 12f * s, weaponHand.y + 15f * s), strokeWidth = 5f * s, cap = StrokeCap.Round)
+                }
+                "nunchaku" -> {
+                    val end = Offset(weaponHand.x + 19f * s, weaponHand.y + 24f * s + sin(time * 12f) * 5f * s)
+                    drawLine(Color(0xFFB97842), weaponHand, end, strokeWidth = 3f * s)
+                    drawLine(Color(0xFFD8A064), end, Offset(end.x + 24f * s, end.y - 16f * s), strokeWidth = 7f * s, cap = StrokeCap.Round)
+                }
+                "training_blade" -> {
+                    drawLine(Color(0xFF65452C), weaponHand, Offset(weaponHand.x + 14f * s, weaponHand.y + 11f * s), strokeWidth = 8f * s, cap = StrokeCap.Round)
+                    drawLine(Color(0xFFCCD7D8), Offset(weaponHand.x + 10f * s, weaponHand.y + 8f * s), Offset(weaponHand.x + 43f * s, weaponHand.y - 30f * s), strokeWidth = 8f * s, cap = StrokeCap.Round)
+                    drawLine(Color(0xFF85969A), Offset(weaponHand.x + 10f * s, weaponHand.y + 8f * s), Offset(weaponHand.x + 43f * s, weaponHand.y - 30f * s), strokeWidth = 2f * s)
+                }
+            }
+
+            if (def.equipmentId == "night_hood") {
+                drawArc(Color(0xFF252538), startAngle = 178f, sweepAngle = 185f, useCenter = true, topLeft = Offset(head.x - hr * 1.3f, head.y - hr * 1.3f), size = Size(hr * 2.6f, hr * 2.3f))
+            }
 
             // ---- special charge
             if (f.action == Action.SPECIAL) {
@@ -528,7 +579,7 @@ class FighterPainter(private val def: FighterDef) {
 //  RENDERER (owns the baked background + particle pool + HUD state)
 // =====================================================================
 
-class ArenaRenderer(p1Def: FighterDef, p2Def: FighterDef) {
+class ArenaRenderer(p1Def: FighterDef, p2Def: FighterDef, private val arenaId: String = "dojo") {
 
     private var bg: ImageBitmap? = null
     private var bgW = 0
@@ -597,12 +648,13 @@ class ArenaRenderer(p1Def: FighterDef, p2Def: FighterDef) {
         ghost1 = if (ghost1 > engine.p1.hp) (ghost1 - dt * 60f).coerceAtLeast(engine.p1.hp.toFloat()) else engine.p1.hp.toFloat()
         ghost2 = if (ghost2 > engine.p2.hp) (ghost2 - dt * 60f).coerceAtLeast(engine.p2.hp.toFloat()) else engine.p2.hp.toFloat()
 
-        val shake = engine.shake
+        val shake = engine.shake * engine.shakeScale.coerceIn(0f, 1f)
         val shx = if (shake > 0.1f) sin(time * 68f) * shake else 0f
         val shy = if (shake > 0.1f) cos(time * 79f) * shake * 0.55f else 0f
 
         scope.withTransform({ translate(shx, shy) }) {
             drawImage(bgImage)
+            drawArenaAmbience(arenaId, time, w, h)
 
             // pulsing lantern bloom
             val bloom = 0.5f + 0.5f * sin(time * 1.7f)
@@ -790,6 +842,11 @@ class ArenaRenderer(p1Def: FighterDef, p2Def: FighterDef) {
         hpBar(pad, top, barW, barH, engine.p1.hp, ghost1, engine.p1.maxHp, engine.p1.def.trim, false)
         hpBar(w - pad - barW, top, barW, barH, engine.p2.hp, ghost2, engine.p2.maxHp, engine.p2.def.trim, true)
 
+        for (pip in 0..1) {
+            drawCircle(if (engine.p1RoundWins > pip) engine.p1.def.trim else Color(0x55444455), 4f * sy, Offset(pad + 8f * sx + pip * 12f * sx, top + barH + 24f * sy))
+            drawCircle(if (engine.p2RoundWins > pip) engine.p2.def.trim else Color(0x55444455), 4f * sy, Offset(w - pad - 8f * sx - pip * 12f * sx, top + barH + 24f * sy))
+        }
+
         energyBar(pad, top + barH + 6f * sy, barW * 0.62f, engine.p1.energy, engine.p1.def.aura, false)
         energyBar(w - pad - barW * 0.62f, top + barH + 6f * sy, barW * 0.62f, engine.p2.energy, engine.p2.def.aura, true)
 
@@ -811,6 +868,7 @@ class ArenaRenderer(p1Def: FighterDef, p2Def: FighterDef) {
             engine.roundTime.toInt().coerceAtLeast(0).toString(),
             cx, cy + 8f * sy, 22f * sy, Color.White, align = 1, bold = true
         )
+        text("ROUND ${engine.roundNumber}", cx, cy + rr + 16f * sy, 8f * sy, Color(0xFFD5D5E2), align = 1, bold = true)
 
         // combo
         if (engine.comboCount >= 2 && engine.comboTime > 0f) {
@@ -841,5 +899,65 @@ class ArenaRenderer(p1Def: FighterDef, p2Def: FighterDef) {
             "ROUND 1", w * 0.5f, h * 0.155f, 9f * sy,
             Color(0x77FFFFFF), align = 1, bold = false, shadow = false
         )
+    }
+}
+
+/** Low-cost procedural foreground accents distinguish the six original arena scenes. */
+private fun DrawScope.drawArenaAmbience(arenaId: String, time: Float, w: Float, h: Float) {
+    val tint = when (arenaId) {
+        "rooftop" -> Color(0x183AB6D9)
+        "bamboo" -> Color(0x1831A65D)
+        "harbor" -> Color(0x183B8EBA)
+        "mountain" -> Color(0x188B9ECA)
+        "neon" -> Color(0x183A13A8)
+        else -> Color.Transparent
+    }
+    if (tint != Color.Transparent) drawRect(tint, size = Size(w, h))
+    when (arenaId) {
+        "rooftop" -> {
+            val phase = (time * 87f) % h
+            for (i in 0..36) {
+                val x = (i * 73f + time * 25f) % w
+                val y = (i * 41f + phase) % (h * .64f)
+                drawLine(Color(0x6685CFE8), Offset(x, y), Offset(x - 6f, y + 19f), strokeWidth = 1.2f)
+            }
+            drawRect(Color(0x223B7D9B), topLeft = Offset(0f, h * .56f), size = Size(w, h * .04f))
+        }
+        "bamboo" -> {
+            for (i in 0..15) {
+                val x = i * w / 15f
+                val sway = sin(time * .7f + i) * w * .008f
+                drawLine(Color(0xAA173F2D), Offset(x, h * .17f), Offset(x + sway, h * .66f), strokeWidth = w * .009f)
+                drawLine(Color(0xAA55A86B), Offset(x + 4f, h * .22f), Offset(x + sway + 4f, h * .64f), strokeWidth = 1.5f)
+                drawOval(Color(0xAA73BC6F), topLeft = Offset(x + sway - 22f, h * (.30f + (i % 3) * .06f)), size = Size(29f, 8f))
+            }
+        }
+        "harbor" -> {
+            val horizon = h * .61f
+            drawRect(Color(0x5533587C), topLeft = Offset(0f, horizon), size = Size(w, h * .06f))
+            for (i in 0..5) {
+                val x = i * w / 5f
+                drawLine(Color(0xAA171B28), Offset(x, horizon - h * .09f), Offset(x, horizon + h * .04f), strokeWidth = 4f)
+                drawCircle(Color(0x55FFC46A), 6f, Offset(x + 8f, horizon - h * .055f))
+            }
+            drawRect(Color(0x553B2830), topLeft = Offset(w * .15f, h * .57f), size = Size(w * .27f, h * .05f))
+        }
+        "mountain" -> {
+            val drift = ((time * 12f) % (w * .5f)) - w * .25f
+            drawOval(Color(0x306FA5BF), topLeft = Offset(drift, h * .50f), size = Size(w * .62f, h * .09f))
+            drawOval(Color(0x286FA5BF), topLeft = Offset(w - drift - w * .42f, h * .55f), size = Size(w * .5f, h * .08f))
+            for (i in 0..8) drawCircle(Color(0x66FFD8A0), 2f + i % 3, Offset((i * 131f + time * 18f) % w, (i * 73f + time * 24f) % (h * .57f)))
+        }
+        "neon" -> {
+            for (i in 0..28) {
+                val x = i * w / 28f
+                val headY = h * (.46f + (i % 3) * .025f)
+                val c = if (i % 2 == 0) Color(0xCC8E49D8) else Color(0xCC3E8BC6)
+                drawCircle(c, w * .006f, Offset(x, headY))
+                drawRect(c.copy(alpha = .56f), topLeft = Offset(x - w * .004f, headY + w * .006f), size = Size(w * .008f, h * .09f))
+            }
+            drawLine(Color(0xAA43D7F2), Offset(0f, h * .57f), Offset(w, h * .57f), strokeWidth = 3f)
+            drawLine(Color(0xAAEF48BA), Offset(0f, h * .61f), Offset(w, h * .61f), strokeWidth = 2f)
+        }
     }
 }

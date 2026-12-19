@@ -1,5 +1,37 @@
 package com.fistlegend.game
 
+import com.fistlegend.game.game.engine.FightResult
+import com.fistlegend.game.game.engine.FighterDef
+import com.fistlegend.game.game.engine.FighterState
+import com.fistlegend.game.game.engine.GameEngine
+import com.fistlegend.game.game.engine.GameMode
+import com.fistlegend.game.game.engine.InputState
+import com.fistlegend.game.game.engine.ROSTER
+import com.fistlegend.game.game.engine.Screen
+import com.fistlegend.game.game.engine.FightStyle
+import com.fistlegend.game.game.engine.BodyType
+import com.fistlegend.game.data.content.StoryCatalog
+import com.fistlegend.game.data.content.MoveCatalog
+import com.fistlegend.game.data.content.CustomizationCatalog
+import com.fistlegend.game.data.save.PlayerSave
+import com.fistlegend.game.data.database.GameDatabase
+import com.fistlegend.game.data.database.PlayerProfileEntity
+import com.fistlegend.game.data.database.PlayerProgressEntity
+import com.fistlegend.game.data.database.PlayerStatsEntity
+import com.fistlegend.game.data.database.SkillProgressEntity
+import com.fistlegend.game.data.database.InventoryEntity
+import com.fistlegend.game.data.database.MatchHistoryEntity
+import com.fistlegend.game.data.save.GameSettings
+import com.fistlegend.game.data.save.SettingsDataStore
+import com.fistlegend.game.domain.progression.ProgressionRules
+import com.fistlegend.game.domain.tournament.TeamRelayRules
+import com.fistlegend.game.domain.tournament.TeamSeriesResult
+import com.fistlegend.game.ui.screens.CinematicSplash
+import com.fistlegend.game.ui.screens.GameHubScreen
+import com.fistlegend.game.ui.screens.PlayerProfileViewModel
+import com.fistlegend.game.LocalFlScale
+import com.fistlegend.game.FlScaleProvider
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -21,6 +53,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -50,6 +83,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -64,6 +99,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -74,9 +111,17 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.min
 import kotlin.math.sin
+
+private val teamOpponents = listOf("mira", "orin", "nyx").mapNotNull { id -> ROSTER.firstOrNull { it.id == id } }
 
 class MainActivity : ComponentActivity() {
     private val btPermLauncher =
@@ -128,38 +173,174 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun GameApp(requestBt: () -> Unit) {
     val context = LocalContext.current
-    var screen by remember { mutableStateOf(Screen.MENU) }
+    val profileViewModel: PlayerProfileViewModel = viewModel()
+    val playerSave by profileViewModel.profile.collectAsState()
+    val database = remember(context) { GameDatabase.get(context) }
+    val ioScope = rememberCoroutineScope()
+    val persistenceMutex = remember { Mutex() }
+    var matchHistory by remember { mutableStateOf<List<MatchHistoryEntity>>(emptyList()) }
+    var screen by remember { mutableStateOf(Screen.SPLASH) }
     var mode by remember { mutableStateOf(GameMode.VERSUS_CPU) }
     var playerChar by remember { mutableStateOf(ROSTER[0]) }
     var opponentChar by remember { mutableStateOf(ROSTER[1]) }
     var storyIndex by remember { mutableIntStateOf(0) }
+    var teamDuelIndex by remember { mutableIntStateOf(0) }
+    var teamScore by remember { mutableIntStateOf(0) }
+    var teamPlayerLineup by remember { mutableStateOf<List<FighterDef>>(emptyList()) }
     var result by remember { mutableStateOf<FightResult?>(null) }
 
     var netRole by remember { mutableStateOf("host") }
     var netTransport by remember { mutableStateOf("wifi") }
     var netLink by remember { mutableStateOf<NetLink?>(null) }
+    var tcpHost by remember { mutableStateOf<TcpHost?>(null) }
+    var btHost by remember { mutableStateOf<BtHost?>(null) }
     var hostIp by remember { mutableStateOf(getLocalIp()) }
     var joinIp by remember { mutableStateOf("") }
     var netStatus by remember { mutableStateOf("Not connected") }
+    var arenaId by remember { mutableStateOf("dojo") }
 
-    val sfx = remember { Sfx() }
+    val sfx = remember(playerSave.sfxVolume, playerSave.musicVolume) { Sfx(playerSave.sfxVolume, playerSave.musicVolume) }
+    DisposableEffect(sfx) {
+        onDispose { sfx.release() }
+    }
     DisposableEffect(Unit) {
         onDispose {
-            sfx.release()
             netLink?.close()
+            tcpHost?.stop()
+            btHost?.stop()
         }
     }
 
+    DisposableEffect(sfx) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) sfx.pauseMusic()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) sfx.resumeMusic()
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+
+    fun onMain(block: () -> Unit) {
+        val activity = context as? android.app.Activity
+        if (activity != null) activity.runOnUiThread(block) else block()
+    }
+
+    fun closeNetwork() {
+        netLink?.close(); netLink = null
+        tcpHost?.stop(); tcpHost = null
+        btHost?.stop(); btHost = null
+    }
+
     fun startFight(p1: FighterDef, p2: FighterDef, m: GameMode) {
+        sfx.select()
+        if (m != GameMode.STORY) arenaId = listOf("dojo", "rooftop", "bamboo", "harbor", "mountain", "neon").random()
         playerChar = p1
         opponentChar = p2
         mode = m
         screen = Screen.FIGHT
     }
 
+    fun playerFighter(): FighterDef {
+        val style = FightStyle.entries.firstOrNull { it.name.equals(playerSave.styleId, true) } ?: FightStyle.BOXING
+        val base = ROSTER.firstOrNull { it.style == style } ?: ROSTER[0]
+        val levels = playerSave.moveLevels.split(',').mapNotNull { it.substringAfter(':', "").toIntOrNull() }
+        val mastery = levels.average().takeIf { it.isFinite() } ?: 1.0
+        val skinPalette = listOf(Color(0xFFF3D0AE), Color(0xFFE1B389), Color(0xFFCB946D), Color(0xFF9A6547), Color(0xFF70452F), Color(0xFF513326))
+        val hairPalette = listOf(Color(0xFF15141A), Color(0xFF3B2418), Color(0xFF7D3841), Color(0xFFB98532), Color(0xFF9AA6C1), Color(0xFFEEEEF2))
+        val outfitPalette = listOf(Color(0xFF17365C), Color(0xFF54234D), Color(0xFF244B38), Color(0xFF68351F), Color(0xFF343B55), Color(0xFF3D2635))
+        val customItem = CustomizationCatalog.items.firstOrNull { it.id == playerSave.equippedItem }
+        val customColor = customItem?.let { Color(it.colorHex) }
+        val armed = (playerSave.equippedItem in setOf("practice_staff", "tonfa_pair", "nunchaku", "training_blade", "padded_knuckles", "short_staff") || customItem?.layer == "weapon") && playerSave.weaponDurability > 0
+        return base.copy(
+            id = "player", name = playerSave.name,
+            bodyType = runCatching { BodyType.valueOf(playerSave.bodyType) }.getOrDefault(BodyType.BALANCED),
+            equipmentId = playerSave.equippedItem,
+            weaponId = if (armed && customItem?.layer == "weapon") "practice_staff" else playerSave.equippedItem.takeIf { armed },
+            skin = skinPalette[playerSave.skinTone.coerceIn(skinPalette.indices)],
+            hair = if (customItem?.layer == "hair") customColor ?: base.hair else hairPalette[playerSave.hairTone.coerceIn(hairPalette.indices)],
+            outfit = if (customItem?.layer == "top" || customItem?.layer == "bottom") customColor ?: base.outfit else if (playerSave.equippedItem in setOf("dojo_top", "starter_wraps")) outfitPalette[playerSave.outfitTone.coerceIn(outfitPalette.indices)] else when (playerSave.equippedItem) { "night_hood" -> Color(0xFF242434); else -> outfitPalette[playerSave.outfitTone.coerceIn(outfitPalette.indices)] },
+            trim = customColor ?: if (playerSave.equippedItem == "jade_sash") Color(0xFF2ED47A) else base.trim,
+            glove = if (customItem?.layer == "gloves") customColor ?: base.glove else if (playerSave.equippedItem == "storm_gloves") Color(0xFF59C8FF) else if (playerSave.equippedItem == "padded_knuckles") Color(0xFFD6A85F) else base.glove,
+            speed = base.speed * (1f + playerSave.speed * .012f),
+            power = base.power * (1f + playerSave.strength * .018f + playerSave.technique * .008f + (mastery - 1.0).toFloat() * .012f + if (armed) .08f else 0f),
+            defense = base.defense * (1f + playerSave.defense * .018f + playerSave.focus * .006f),
+            maxHp = (base.maxHp + playerSave.stamina * 2).coerceAtMost(150)
+        )
+    }
+
+    fun saveProfile(value: PlayerSave) {
+        profileViewModel.update(value)
+        ioScope.launch(Dispatchers.IO) {
+            persistenceMutex.withLock {
+                val dao = database.gameDao()
+                dao.saveProfile(PlayerProfileEntity(name = value.name, styleId = value.styleId, bodyType = value.bodyType, level = value.level, xp = value.xp, coins = value.coins, created = value.created))
+                dao.saveProgress(PlayerProgressEntity(storyChapter = value.storyChapter, strength = value.strength, speed = value.speed, defense = value.defense, stamina = value.stamina, technique = value.technique, focus = value.focus, trainingEnergy = value.trainingEnergy))
+                dao.saveStats(PlayerStatsEntity(wins = value.wins, losses = value.losses, bestCombo = value.bestCombo, trainingCount = value.trainingCount))
+                dao.clearInventory()
+                value.ownedItems.split(',').filter(String::isNotBlank).forEach { dao.saveInventoryItem(InventoryEntity(itemId = it, equipped = it == value.equippedItem)) }
+                dao.clearSkills()
+                value.moveLevels.split(',').filter(String::isNotBlank).forEach { encoded ->
+                    val parts = encoded.split(':')
+                    if (parts.size == 2) dao.saveSkill(SkillProgressEntity(styleId = parts[0].substringBeforeLast('_'), moveId = parts[0], level = parts[1].toIntOrNull() ?: 1))
+                }
+                SettingsDataStore.write(context, GameSettings(value.musicVolume, value.sfxVolume, value.haptics))
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val settings = withContext(Dispatchers.IO) { SettingsDataStore.read(context) }
+        if (settings != GameSettings(playerSave.musicVolume, playerSave.sfxVolume, playerSave.haptics)) {
+            profileViewModel.update(playerSave.copy(musicVolume = settings.musicVolume, sfxVolume = settings.sfxVolume, haptics = settings.haptics))
+        }
+        val roomProfile = withContext(Dispatchers.IO) { database.gameDao().profile() }
+        matchHistory = withContext(Dispatchers.IO) { database.gameDao().matchHistory() }
+        if (roomProfile != null && !playerSave.created && roomProfile.created) {
+            saveProfile(playerSave.copy(name = roomProfile.name, styleId = roomProfile.styleId, bodyType = roomProfile.bodyType, level = roomProfile.level, xp = roomProfile.xp, coins = roomProfile.coins, created = true))
+        }
+    }
+
     when (screen) {
+        Screen.SPLASH -> CinematicSplash {
+            screen = if (playerSave.created) Screen.HOME else Screen.CREATOR
+        }
+
+        Screen.CREATOR, Screen.HOME, Screen.STORY_MAP, Screen.STORY_DIALOGUE, Screen.GYM, Screen.TRAINING,
+        Screen.SKILLS, Screen.STORE, Screen.INVENTORY, Screen.PROFILE, Screen.SETTINGS,
+        Screen.TOURNAMENT -> GameHubScreen(
+            screen = screen,
+            player = playerSave,
+            matchHistory = matchHistory,
+            onBack = { screen = when (screen) { Screen.TRAINING -> Screen.GYM; Screen.STORY_DIALOGUE -> Screen.STORY_MAP; else -> Screen.HOME } },
+            onNavigate = { screen = it },
+            onSave = ::saveProfile,
+            onStory = { chapterIndex ->
+                arenaId = listOf("dojo", "rooftop", "harbor", "bamboo", "mountain", "neon")[chapterIndex % 6]
+                storyIndex = chapterIndex
+                screen = Screen.STORY_DIALOGUE
+            },
+            onTeamFight = {
+                teamDuelIndex = 0
+                teamScore = 0
+                mode = GameMode.TEAM_CPU
+                screen = Screen.CHARACTER_SELECT
+            },
+            onQuickFight = {
+                mode = GameMode.VERSUS_CPU
+                screen = Screen.CHARACTER_SELECT
+            },
+            onBeginStory = { chapterIndex ->
+                storyIndex = chapterIndex
+                val chapter = StoryCatalog.chapters[chapterIndex.coerceIn(StoryCatalog.chapters.indices)]
+                val rival = ROSTER.firstOrNull { it.id == chapter.opponentId } ?: ROSTER[1]
+                startFight(playerFighter(), rival, GameMode.STORY)
+            },
+            storyIndex = storyIndex
+        )
+
         Screen.MENU -> MenuScreen(
-            onPlay = { screen = Screen.MODE },
+            onPlay = { screen = Screen.HOME },
             onQuit = { (context as? MainActivity)?.finish() }
         )
 
@@ -181,6 +362,45 @@ fun GameApp(requestBt: () -> Unit) {
                         startFight(chosen, opp, GameMode.STORY)
                     }
                     GameMode.VERSUS_CPU -> screen = Screen.OPPONENT_SELECT
+                    GameMode.TEAM_CPU -> {
+                        teamPlayerLineup = (listOf(chosen) + ROSTER.filter { it.id != chosen.id }.take(2))
+                        opponentChar = teamOpponents[teamDuelIndex.coerceIn(teamOpponents.indices)]
+                        playerChar = teamPlayerLineup.first()
+                        startFight(playerChar, opponentChar, GameMode.TEAM_CPU)
+                    }
+                    GameMode.MULTIPLAYER_HOST, GameMode.MULTIPLAYER_JOIN -> {
+                        val link = netLink
+                        if (link == null || !link.isConnected()) {
+                            netStatus = "Connection lost. Return to the room and reconnect."
+                        } else {
+                            link.send(NetMessage(name = chosen.name, charId = chosen.id, ready = true))
+                            netStatus = "Waiting for the other fighter's selection…"
+                            ioScope.launch {
+                                var remote: NetMessage? = null
+                                repeat(200) {
+                                    val current = link.readLatest()
+                                    if (current?.ready == true && current.charId.isNotBlank()) remote = current
+                                    if (remote == null) delay(50)
+                                }
+                                onMain {
+                                    val other = ROSTER.firstOrNull { it.id == remote?.charId }
+                                    if (other == null || !link.isConnected()) {
+                                        netStatus = "Could not receive the other fighter selection. Reconnect and retry."
+                                        screen = Screen.MULTIPLAYER_SETUP
+                                    } else {
+                                        if (mode == GameMode.MULTIPLAYER_HOST) {
+                                            playerChar = chosen
+                                            opponentChar = other
+                                        } else {
+                                            playerChar = other
+                                            opponentChar = chosen
+                                        }
+                                        startFight(playerChar, opponentChar, mode)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     else -> startFight(chosen, opponentChar, mode)
                 }
             },
@@ -209,15 +429,15 @@ fun GameApp(requestBt: () -> Unit) {
             onTransport = { netTransport = it },
             onJoinIp = { joinIp = it },
             onHost = {
-                requestBt()
+                if (netTransport == "bt") requestBt()
                 netStatus = "Starting host..."
                 if (netTransport == "wifi") {
                     val host = TcpHost()
+                    tcpHost = host
                     hostIp = getLocalIp()
                     netStatus = "Hosting on $hostIp:${host.port}. Waiting for friend..."
                     host.start {
-                        netLink = it
-                        netStatus = "Connected!"
+                        onMain { netLink = it; netStatus = "Connected!" }
                     }
                 } else {
                     val adapter = BtHelper.adapter(context)
@@ -225,24 +445,24 @@ fun GameApp(requestBt: () -> Unit) {
                     else {
                         netStatus = "Bluetooth host waiting... (pair devices first)"
                         val host = BtHost(adapter)
+                        btHost = host
                         host.start {
-                            netLink = it
-                            netStatus = "Connected!"
+                            onMain { netLink = it; netStatus = "Connected!" }
                         }
                     }
                 }
             },
             onJoin = {
-                requestBt()
+                if (netTransport == "bt") requestBt()
                 netStatus = "Connecting..."
                 if (netTransport == "wifi") {
                     val ip = joinIp.trim()
                     if (ip.isEmpty()) netStatus = "Enter host IP address"
                     else tcpJoin(ip, 8989) { link, err ->
-                        if (link != null) {
-                            netLink = link
-                            netStatus = "Connected!"
-                        } else netStatus = err ?: "Failed"
+                        onMain {
+                            if (link != null) { netLink = link; netStatus = "Connected!" }
+                            else netStatus = err ?: "Failed"
+                        }
                     }
                 } else {
                     val adapter = BtHelper.adapter(context)
@@ -251,10 +471,10 @@ fun GameApp(requestBt: () -> Unit) {
                         val addr = joinIp.trim()
                         if (addr.isEmpty()) netStatus = "Enter host Bluetooth MAC"
                         else btJoin(adapter, addr) { link, err ->
-                            if (link != null) {
-                                netLink = link
-                                netStatus = "Connected!"
-                            } else netStatus = err ?: "Failed"
+                            onMain {
+                                if (link != null) { netLink = link; netStatus = "Connected!" }
+                                else netStatus = err ?: "Failed"
+                            }
                         }
                     }
                 }
@@ -264,8 +484,7 @@ fun GameApp(requestBt: () -> Unit) {
                 screen = Screen.CHARACTER_SELECT
             },
             onBack = {
-                netLink?.close()
-                netLink = null
+                closeNetwork()
                 netStatus = "Not connected"
                 screen = Screen.MODE
             },
@@ -273,38 +492,102 @@ fun GameApp(requestBt: () -> Unit) {
         )
 
         Screen.FIGHT -> FightScreen(
-            p1Def = playerChar,
+            p1Def = if (mode == GameMode.STORY) playerFighter() else playerChar,
             p2Def = opponentChar,
             mode = mode,
+            arenaId = arenaId,
+            sfx = sfx,
+            hapticsEnabled = playerSave.haptics,
+            leftHanded = playerSave.leftHanded,
+            controlScale = playerSave.controlScale / 100f,
+            controlsOpacity = playerSave.controlsOpacity / 100f,
+            lowEffects = playerSave.lowEffects,
+            screenShake = playerSave.screenShake / 100f,
+            localControlsP1 = mode != GameMode.MULTIPLAYER_JOIN,
             storyIndex = storyIndex,
             netLink = netLink,
             onFinish = {
                 result = it
+                if (it.mode == GameMode.MULTIPLAYER_HOST || it.mode == GameMode.MULTIPLAYER_JOIN) closeNetwork()
+                val chapterReward = if (it.mode == GameMode.STORY) StoryCatalog.chapters.getOrNull(it.storyIndex)?.reward ?: 80 else 80
+                val coinReward = if (it.playerWon) chapterReward else chapterReward / 3
+                val xpReward = if (it.playerWon) chapterReward + 50 else 35
+                val (newLevel, newXp) = ProgressionRules.levelAfterAward(playerSave.level, playerSave.xp, xpReward)
+                val storyStyle = if (it.mode == GameMode.STORY && it.playerWon) {
+                    val opponentId = StoryCatalog.chapters.getOrNull(it.storyIndex)?.opponentId
+                    ROSTER.firstOrNull { fighter -> fighter.id == opponentId }?.style?.name?.lowercase()
+                } else null
+                saveProfile(playerSave.copy(
+                    coins = playerSave.coins + coinReward,
+                    level = newLevel,
+                    xp = newXp,
+                    wins = playerSave.wins + if (it.playerWon) 1 else 0,
+                    losses = playerSave.losses + if (it.playerWon) 0 else 1,
+                    dailyWins = playerSave.dailyWins + if (it.playerWon) 1 else 0,
+                    weeklyWins = playerSave.weeklyWins + if (it.playerWon) 1 else 0,
+                    perfectWins = playerSave.perfectWins + if (it.perfect) 1 else 0,
+                    weaponDurability = if (playerSave.equippedItem in setOf("practice_staff", "tonfa_pair", "nunchaku", "training_blade", "padded_knuckles", "short_staff") || CustomizationCatalog.items.any { it.id == playerSave.equippedItem && it.layer == "weapon" }) (playerSave.weaponDurability - 8).coerceAtLeast(0) else playerSave.weaponDurability,
+                    bestCombo = maxOf(playerSave.bestCombo, it.bestCombo),
+                    storyChapter = if (it.mode == GameMode.STORY && it.playerWon) maxOf(playerSave.storyChapter, it.storyIndex + 1) else playerSave.storyChapter,
+                    unlockedStyles = if (storyStyle == null) playerSave.unlockedStyles else (playerSave.unlockedStyles.split(',') + storyStyle).distinct().joinToString(",")
+                ))
+                if (it.mode == GameMode.TEAM_CPU) {
+                    val before = TeamSeriesResult(teamScore, teamDuelIndex - teamScore, teamDuelIndex)
+                    teamScore = TeamRelayRules.recordBout(before, it.playerWon).playerWins
+                }
+                if (it.playerWon) sfx.coin()
+                ioScope.launch(Dispatchers.IO) {
+                    val historyEntry = MatchHistoryEntity(
+                        matchId = it.matchId,
+                        playedAt = System.currentTimeMillis(),
+                        mode = it.mode.name,
+                        opponent = if (mode == GameMode.MULTIPLAYER_JOIN) playerChar.name else opponentChar.name,
+                        won = it.playerWon,
+                        coinsEarned = coinReward,
+                        xpEarned = xpReward
+                    )
+                    persistenceMutex.withLock { database.gameDao().recordMatch(historyEntry) }
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        matchHistory = listOf(historyEntry) + matchHistory
+                    }
+                }
                 screen = Screen.RESULT
             },
-            onQuit = { screen = Screen.MENU }
+            onQuit = { closeNetwork(); screen = Screen.HOME }
         )
 
         Screen.RESULT -> ResultScreen(
             result = result,
+            teamRecord = if (result?.mode == GameMode.TEAM_CPU) "TEAM SERIES  •  $teamScore - ${teamDuelIndex + 1 - teamScore}" else null,
             onNext = {
                 val r = result
                 when {
                     r == null -> screen = Screen.MENU
                     r.mode == GameMode.STORY && r.playerWon -> {
                         val next = r.storyIndex + 1
-                        if (next < ROSTER.size) {
+                        if (next < StoryCatalog.chapters.size) {
                             storyIndex = next
-                            startFight(playerChar, ROSTER[(next + 1) % ROSTER.size], GameMode.STORY)
-                        } else screen = Screen.MENU
+                            val chapter = StoryCatalog.chapters[next]
+                            arenaId = listOf("dojo", "rooftop", "harbor", "bamboo", "mountain", "neon")[next % 6]
+                            screen = Screen.STORY_DIALOGUE
+                        } else screen = Screen.HOME
                     }
                     r.mode == GameMode.STORY && !r.playerWon -> {
-                        startFight(playerChar, opponentChar, GameMode.STORY)
+                        screen = Screen.STORY_DIALOGUE
                     }
-                    else -> screen = Screen.MENU
+                    r.mode == GameMode.TEAM_CPU -> {
+                        val series = TeamSeriesResult(teamScore, teamDuelIndex + 1 - teamScore, teamDuelIndex + 1)
+                        if (!series.complete) {
+                            teamDuelIndex++
+                            playerChar = teamPlayerLineup.getOrElse(teamDuelIndex) { playerChar }
+                            opponentChar = teamOpponents[teamDuelIndex]
+                            startFight(playerChar, opponentChar, GameMode.TEAM_CPU)
+                        } else screen = Screen.HOME
+                    }
+                    else -> screen = Screen.HOME
                 }
             },
-            onMenu = { screen = Screen.MENU }
+            onMenu = { closeNetwork(); screen = Screen.HOME }
         )
     }
 }
@@ -328,12 +611,15 @@ fun MenuScreen(onPlay: () -> Unit, onQuit: () -> Unit) {
     )
 
     FlBackdrop {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp),
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+          val uiScale = minOf(maxWidth / 800.dp, maxHeight / 360.dp).coerceIn(.8f, 1.35f)
+          FlScaleProvider(uiScale) {
+           Row(
+            Modifier.fillMaxSize().padding(horizontal = 40.dp * uiScale, vertical = 24.dp * uiScale),
             verticalAlignment = Alignment.CenterVertically
-        ) {
+           ) {
             // ---- emblem
-            Box(Modifier.size(190.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(190.dp * uiScale), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.fillMaxSize()) {
                     val c = Offset(size.width / 2f, size.height / 2f)
                     val r = size.minDimension * 0.34f
@@ -392,15 +678,15 @@ fun MenuScreen(onPlay: () -> Unit, onQuit: () -> Unit) {
                 }
             }
 
-            Spacer(Modifier.width(34.dp))
+            Spacer(Modifier.width(34.dp * uiScale))
 
             Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Center) {
                 Text(
                     "FIST",
                     style = TextStyle(
-                        fontSize = 64.sp,
+                        fontSize = 64.sp * uiScale,
                         fontWeight = FontWeight.Black,
-                        letterSpacing = 6.sp,
+                        letterSpacing = 6.sp * uiScale,
                         color = FL.Gold,
                         shadow = androidx.compose.ui.graphics.Shadow(
                             FL.Ember.copy(alpha = 0.85f), blurRadius = 34f
@@ -410,45 +696,47 @@ fun MenuScreen(onPlay: () -> Unit, onQuit: () -> Unit) {
                 Text(
                     "LEGEND",
                     style = TextStyle(
-                        fontSize = 40.sp,
+                        fontSize = 40.sp * uiScale,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 14.sp,
+                        letterSpacing = 14.sp * uiScale,
                         color = FL.Text,
                         shadow = androidx.compose.ui.graphics.Shadow(
                             Color(0xAAFF6A1A), blurRadius = 18f
                         )
                     )
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(6.dp * uiScale))
                 Text(
                     "SHADOW ARENA  •  OFFLINE",
                     color = FL.Ember,
-                    fontSize = 11.sp,
-                    letterSpacing = 4.sp,
+                    fontSize = 11.sp * uiScale,
+                    letterSpacing = 4.sp * uiScale,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(Modifier.height(26.dp))
+                Spacer(Modifier.height(26.dp * uiScale))
                 PrimaryButton(
                     "PLAY",
                     onPlay,
-                    modifier = Modifier.width(250.dp),
+                    modifier = Modifier.width(250.dp * uiScale),
                     subtitle = "Story • Versus • Multiplayer"
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(12.dp * uiScale))
                 PrimaryButton(
                     "EXIT",
                     onQuit,
-                    modifier = Modifier.width(250.dp),
+                    modifier = Modifier.width(250.dp * uiScale),
                     accent = FL.Dim,
                     subtitle = null
                 )
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(22.dp * uiScale))
                 Text(
                     "No guns. Only fists, knees and honour.",
                     color = FL.Dim2,
-                    fontSize = 11.sp
+                    fontSize = 11.sp * uiScale
                 )
             }
+           }
+          }
         }
     }
 }
@@ -493,6 +781,7 @@ fun ModeScreen(
 
 @Composable
 fun ModeCard(index: String, title: String, desc: String, accent: Color, onClick: () -> Unit) {
+    val uiScale = LocalFlScale.current
     CardSurface(
         modifier = Modifier.fillMaxWidth(),
         accent = accent,
@@ -500,20 +789,20 @@ fun ModeCard(index: String, title: String, desc: String, accent: Color, onClick:
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                Modifier.size(44.dp * uiScale).clip(RoundedCornerShape(12.dp))
                     .background(accent.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(index, color = accent, fontWeight = FontWeight.Black, fontSize = 15.sp)
+                Text(index, color = accent, fontWeight = FontWeight.Black, fontSize = 15.sp * uiScale)
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(14.dp * uiScale))
             Column(Modifier.weight(1f)) {
-                Text(title, color = FL.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Spacer(Modifier.height(3.dp))
-                Text(desc, color = FL.Dim, fontSize = 11.sp, lineHeight = 15.sp)
+                Text(title, color = FL.Text, fontSize = 18.sp * uiScale, fontWeight = FontWeight.Bold, letterSpacing = 1.sp * uiScale, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(3.dp * uiScale))
+                Text(desc, color = FL.Dim, fontSize = 11.sp * uiScale, lineHeight = 15.sp * uiScale, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.width(10.dp))
-            Text("›", color = accent, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(10.dp * uiScale))
+            Text("›", color = accent, fontSize = 26.sp * uiScale, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -526,17 +815,22 @@ fun ScreenScaffold(
     content: @Composable ColumnScope.() -> Unit
 ) {
     FlBackdrop {
-        Column(Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                GhostButton("< BACK", onBack)
-                Spacer(Modifier.width(18.dp))
-                ScreenTitle(title, kicker)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val scale = minOf(maxWidth / 800.dp, maxHeight / 360.dp).coerceIn(.8f, 1.35f)
+            FlScaleProvider(scale) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 26.dp * scale, vertical = 18.dp * scale)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GhostButton("< BACK", onBack)
+                        Spacer(Modifier.width(18.dp * scale))
+                        ScreenTitle(title, kicker)
+                    }
+                    Spacer(Modifier.height(16.dp * scale))
+                    Column(
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        content = content
+                    )
+                }
             }
-            Spacer(Modifier.height(16.dp))
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                content = content
-            )
         }
     }
 }
@@ -696,12 +990,12 @@ private fun MiniStat(label: String, frac: Float, color: Color) {
 /** Live idle animation of a fighter, used as an avatar. */
 @Composable
 fun FighterPreview(def: FighterDef, modifier: Modifier = Modifier) {
-    val state = remember(def.id) { FighterState(def, 0f, 0f, 1, def.maxHp, def.maxHp) }
-    val painter = remember(def.id) { FighterPainter(def) }
+    val state = remember(def) { FighterState(def, 0f, 0f, 1, def.maxHp, def.maxHp) }
+    val painter = remember(def) { FighterPainter(def) }
     var frame by remember { mutableLongStateOf(0L) }
-    val t0 = remember(def.id) { System.nanoTime() }
+    val t0 = remember(state) { System.nanoTime() }
 
-    LaunchedEffect(def.id) {
+    LaunchedEffect(state) {
         var last = 0L
         var time = 0f
         while (true) {
@@ -859,40 +1153,85 @@ fun FightScreen(
     p1Def: FighterDef,
     p2Def: FighterDef,
     mode: GameMode,
+    arenaId: String = "dojo",
+    sfx: Sfx? = null,
+    hapticsEnabled: Boolean = true,
+    leftHanded: Boolean = false,
+    controlScale: Float = 1f,
+    controlsOpacity: Float = .75f,
+    lowEffects: Boolean = false,
+    screenShake: Float = .65f,
+    localControlsP1: Boolean = true,
     storyIndex: Int = 0,
     netLink: NetLink?,
     onFinish: (FightResult) -> Unit,
     onQuit: () -> Unit
 ) {
     val engine = remember(p1Def.id, p2Def.id) {
-        GameEngine(p1Def, p2Def, vsCpu = (mode == GameMode.VERSUS_CPU || mode == GameMode.STORY))
+        GameEngine(
+            p1Def, p2Def,
+            vsCpu = (mode == GameMode.VERSUS_CPU || mode == GameMode.STORY || mode == GameMode.TEAM_CPU),
+            playerControlsP1 = localControlsP1,
+            aiDifficulty = if (mode == GameMode.STORY) (storyIndex / 3).coerceIn(0, 3) else 1
+        )
     }
-    val renderer = remember(p1Def.id, p2Def.id) { ArenaRenderer(p1Def, p2Def) }
+    val renderer = remember(p1Def.id, p2Def.id, arenaId) { ArenaRenderer(p1Def, p2Def, arenaId) }
     val input = remember { mutableStateOf(InputState()) }
     val p2Input = remember { mutableStateOf(InputState()) }
     var frame by remember { mutableLongStateOf(0L) }
     var paused by remember { mutableStateOf(false) }
+    var showMoveList by remember { mutableStateOf(false) }
+    var hostResultReceived by remember { mutableStateOf(false) }
+    var peerPaused by remember { mutableStateOf(false) }
+    val hapticView = LocalView.current
     val t0 = remember { System.nanoTime() }
     val isNet = mode == GameMode.MULTIPLAYER_HOST || mode == GameMode.MULTIPLAYER_JOIN
 
     // ---- main loop
-    LaunchedEffect(engine) {
+    LaunchedEffect(engine, sfx, hapticsEnabled, lowEffects, screenShake, localControlsP1) {
         var last = 0L
         var overAt = 0L
         var finished = false
+        var linkLost = false
+        var oldP1Hp = engine.p1.hp
+        var oldP2Hp = engine.p2.hp
         while (true) {
             withFrameNanos { now ->
                 val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
                 last = now
-                if (!paused) {
-                    engine.update(dt, input.value, p2Input.value)
+                if (isNet && netLink != null && !netLink.isConnected() && !linkLost) {
+                    linkLost = true
+                    engine.applyAuthoritativeWinner(if (localControlsP1) 1 else 2)
+                    engine.message = "CONNECTION LOST  •  FORFEIT"
+                    engine.messageTimer = 99f
+                    if (mode == GameMode.MULTIPLAYER_JOIN) hostResultReceived = true
+                }
+                val simulationPaused = paused || (isNet && peerPaused)
+                if (!simulationPaused) {
+                    engine.shakeScale = screenShake.coerceIn(0f, 1f)
+                    val local = input.value
+                    val remote = p2Input.value
+                    engine.update(if (localControlsP1) local else remote, if (localControlsP1) remote else local)
+                    if (lowEffects) engine.events.clear()
+                    if (engine.p1.hp < oldP1Hp) {
+                        sfx?.hit()
+                        if (hapticsEnabled) hapticView.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    if (engine.p2.hp < oldP2Hp) sfx?.punch()
+                    oldP1Hp = engine.p1.hp
+                    oldP2Hp = engine.p2.hp
                 }
                 frame = now
-                if (engine.over && !paused) {
+                val resultReady = !isNet || mode == GameMode.MULTIPLAYER_HOST || hostResultReceived
+                if (engine.over && resultReady && !simulationPaused) {
                     if (overAt == 0L) overAt = now
                     else if (now - overAt > 1_850_000_000L && !finished) {
                         finished = true
-                        onFinish(FightResult(engine.winner == 1, storyIndex, mode))
+                        sfx?.ko()
+                        val localWon = if (localControlsP1) engine.winner == 1 else engine.winner == 2
+                        val localHealth = if (localControlsP1) engine.p1.hp else engine.p2.hp
+                        val localMaxHealth = if (localControlsP1) engine.p1.maxHp else engine.p2.maxHp
+                        onFinish(FightResult(localWon, storyIndex, mode, bestCombo = engine.bestCombo, perfect = localWon && localHealth == localMaxHealth))
                     }
                 }
             }
@@ -905,43 +1244,56 @@ fun FightScreen(
             val msg = netLink.readLatest()
             if (msg != null) {
                 p2Input.value = InputState(
-                    msg.left, msg.right, msg.punch, msg.kick, msg.block, msg.special
+                    msg.left, msg.right, msg.punch, msg.kick, msg.block, msg.special, msg.grab, msg.weapon, msg.jump
                 )
+                peerPaused = msg.paused
+                if (mode == GameMode.MULTIPLAYER_JOIN && msg.resultWinner in 1..2) {
+                    engine.applyAuthoritativeWinner(msg.resultWinner)
+                    hostResultReceived = true
+                }
             }
             delay(28)
         }
     }
 
     // ---- multiplayer: send
-    LaunchedEffect(netLink) {
+    LaunchedEffect(netLink, paused) {
         if (netLink != null && isNet) {
-            netLink.send(NetMessage(name = p1Def.name, charId = p1Def.id, ready = true))
+            val localDef = if (localControlsP1) p1Def else p2Def
+            netLink.send(NetMessage(name = localDef.name, charId = localDef.id, ready = true, paused = paused))
         }
         while (netLink != null && isNet) {
             val i = input.value
+            val localDef = if (localControlsP1) p1Def else p2Def
             netLink.send(
                 NetMessage(
                     i.left, i.right, i.punch, i.kick, i.block, i.special,
-                    p1Def.name, p1Def.id, true
+                    localDef.name, localDef.id, true, grab = i.grab, weapon = i.weapon,
+                    resultWinner = if (mode == GameMode.MULTIPLAYER_HOST && engine.over) engine.winner else 0,
+                    jump = i.jump,
+                    paused = paused
                 )
             )
             delay(45)
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val uiScale = minOf(maxWidth / 800.dp, maxHeight / 360.dp).coerceIn(.8f, 1.35f)
+        FlScaleProvider(uiScale) {
         Canvas(Modifier.fillMaxSize()) {
             val t = (frame - t0) / 1_000_000_000f
             renderer.draw(this, engine, t)
         }
 
-        FightControls(onInput = { input.value = it }, accent = p1Def.trim)
+        val localWeaponEnabled = (if (localControlsP1) p1Def.weaponId else p2Def.weaponId) != null
+        FightControls(onInput = { input.value = it }, accent = p1Def.trim, uiScale = uiScale * controlScale, leftHanded = leftHanded, opacity = controlsOpacity, weaponEnabled = localWeaponEnabled)
 
         // pause
         Box(
             Modifier.align(Alignment.BottomCenter)
                 .padding(bottom = 10.dp)
-                .size(34.dp)
+                .size(44.dp * uiScale)
                 .clip(CircleShape)
                 .background(Color(0x44000000))
                 .border(1.dp, Color(0x55FFFFFF), CircleShape)
@@ -966,10 +1318,20 @@ fun FightScreen(
                     )
                     Spacer(Modifier.height(18.dp))
                     PrimaryButton(
-                        "RESUME",
-                        { paused = false },
+                        if (showMoveList) "MOVE LIST  •  ${p1Def.style.title}" else "RESUME",
+                        { if (showMoveList) showMoveList = false else paused = false },
                         modifier = Modifier.width(240.dp),
                         accent = FL.Jade
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (!showMoveList) PrimaryButton(
+                        "VIEW MOVES",
+                        { showMoveList = true },
+                        modifier = Modifier.width(240.dp),
+                        accent = FL.Ice
+                    ) else Text(
+                        MoveCatalog.moves.filter { it.styleId == p1Def.style.name.lowercase() }.take(12).joinToString("  •  ") { it.name },
+                        color = FL.Dim, fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(10.dp))
                     PrimaryButton(
@@ -981,6 +1343,7 @@ fun FightScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -989,56 +1352,62 @@ fun FightScreen(
 // =====================================================================
 
 @Composable
-fun FightControls(onInput: (InputState) -> Unit, accent: Color) {
+fun FightControls(onInput: (InputState) -> Unit, accent: Color, uiScale: Float = 1f, leftHanded: Boolean = false, opacity: Float = .75f, weaponEnabled: Boolean = true) {
     var left by remember { mutableStateOf(false) }
     var right by remember { mutableStateOf(false) }
     var punch by remember { mutableStateOf(false) }
     var kick by remember { mutableStateOf(false) }
     var block by remember { mutableStateOf(false) }
     var special by remember { mutableStateOf(false) }
+    var grab by remember { mutableStateOf(false) }
+    var weapon by remember { mutableStateOf(false) }
+    var jump by remember { mutableStateOf(false) }
 
-    fun emit() = onInput(InputState(left, right, punch, kick, block, special))
+    fun emit() = onInput(InputState(left, right, punch, kick, block, special, grab, weapon, jump))
 
     Box(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.align(Alignment.BottomStart)
-                .padding(start = 22.dp, bottom = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.align(if (leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
+                .padding(horizontal = 22.dp * uiScale, bottom = 20.dp * uiScale),
+            horizontalArrangement = Arrangement.spacedBy(14.dp * uiScale),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            DPad("◀", accent, left, { left = true; emit() }, { left = false; emit() })
-            DPad("▶", accent, right, { right = true; emit() }, { right = false; emit() })
+            DPad("◀", accent, left, { left = true; emit() }, { left = false; emit() }, uiScale, opacity)
+            ActionButton("JMP", FL.Ice, jump, 48f * uiScale, { jump = true; emit() }, { jump = false; emit() }, opacity)
+            DPad("▶", accent, right, { right = true; emit() }, { right = false; emit() }, uiScale, opacity)
         }
 
         Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 22.dp, bottom = 14.dp),
+            modifier = Modifier.align(if (leftHanded) Alignment.BottomStart else Alignment.BottomEnd).padding(horizontal = 22.dp * uiScale, bottom = 14.dp * uiScale),
             horizontalAlignment = Alignment.End
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ActionButton("BLK", Color(0xFF90A4AE), block, 62, { block = true; emit() }, { block = false; emit() })
-                ActionButton("SPC", FL.Gold, special, 62, { special = true; emit() }, { special = false; emit() })
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp * uiScale)) {
+                ActionButton("BLK", Color(0xFF90A4AE), block, 62f * uiScale, { block = true; emit() }, { block = false; emit() }, opacity)
+                ActionButton("SPC", FL.Gold, special, 62f * uiScale, { special = true; emit() }, { special = false; emit() }, opacity)
+                ActionButton("GRB", FL.Jade, grab, 48f * uiScale, { grab = true; emit() }, { grab = false; emit() }, opacity)
+                ActionButton(if (weaponEnabled) "WPN" else "—", FL.Ember, weapon, 48f * uiScale, { if (weaponEnabled) weapon = true; emit() }, { weapon = false; emit() }, opacity * if (weaponEnabled) 1f else .45f)
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ActionButton("KICK", FL.Ice, kick, 80, { kick = true; emit() }, { kick = false; emit() })
-                ActionButton("PUNCH", FL.Blood, punch, 80, { punch = true; emit() }, { punch = false; emit() })
+            Spacer(Modifier.height(12.dp * uiScale))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp * uiScale)) {
+                ActionButton("KICK", FL.Ice, kick, 80f * uiScale, { kick = true; emit() }, { kick = false; emit() }, opacity)
+                ActionButton("PUNCH", FL.Blood, punch, 80f * uiScale, { punch = true; emit() }, { punch = false; emit() }, opacity)
             }
         }
     }
 }
 
 @Composable
-fun DPad(label: String, accent: Color, pressed: Boolean, onDown: () -> Unit, onUp: () -> Unit) {
+fun DPad(label: String, accent: Color, pressed: Boolean, onDown: () -> Unit, onUp: () -> Unit, scale: Float = 1f, opacity: Float = .75f) {
     val shape = RoundedCornerShape(20.dp)
     Box(
         modifier = Modifier
-            .size(78.dp)
+            .size(78.dp * scale)
             .clip(shape)
             .background(
-                if (pressed) Brush.verticalGradient(listOf(accent.copy(alpha = 0.45f), accent.copy(alpha = 0.22f)))
-                else Brush.verticalGradient(listOf(Color(0x66000000), Color(0x33000000)))
+                if (pressed) Brush.verticalGradient(listOf(accent.copy(alpha = 0.45f * opacity), accent.copy(alpha = 0.22f * opacity)))
+                else Brush.verticalGradient(listOf(Color(0x66000000).copy(alpha = opacity), Color(0x33000000).copy(alpha = opacity)))
             )
-            .border(2.dp, if (pressed) accent else Color(0x66FFFFFF), shape)
+            .border(2.dp, if (pressed) accent.copy(alpha = opacity) else Color(0x66FFFFFF).copy(alpha = opacity), shape)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
@@ -1050,14 +1419,14 @@ fun DPad(label: String, accent: Color, pressed: Boolean, onDown: () -> Unit, onU
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = Color.White, fontSize = 26.sp * scale, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
 fun ActionButton(
-    label: String, color: Color, pressed: Boolean, sizeDp: Int,
-    onDown: () -> Unit, onUp: () -> Unit
+    label: String, color: Color, pressed: Boolean, sizeDp: Float,
+    onDown: () -> Unit, onUp: () -> Unit, opacity: Float = .75f
 ) {
     val shape = CircleShape
     Box(
@@ -1066,11 +1435,11 @@ fun ActionButton(
             .clip(shape)
             .background(
                 Brush.radialGradient(
-                    if (pressed) listOf(color.copy(alpha = 0.85f), color.copy(alpha = 0.45f))
-                    else listOf(color.copy(alpha = 0.34f), color.copy(alpha = 0.10f))
+                    if (pressed) listOf(color.copy(alpha = 0.85f * opacity), color.copy(alpha = 0.45f * opacity))
+                    else listOf(color.copy(alpha = 0.34f * opacity), color.copy(alpha = 0.10f * opacity))
                 )
             )
-            .border(2.dp, if (pressed) Color.White else color.copy(alpha = 0.85f), shape)
+            .border(2.dp, if (pressed) Color.White.copy(alpha = opacity) else color.copy(alpha = 0.85f * opacity), shape)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
@@ -1097,7 +1466,7 @@ fun ActionButton(
 // =====================================================================
 
 @Composable
-fun ResultScreen(result: FightResult?, onNext: () -> Unit, onMenu: () -> Unit) {
+fun ResultScreen(result: FightResult?, teamRecord: String? = null, onNext: () -> Unit, onMenu: () -> Unit) {
     FlBackdrop {
         Column(
             Modifier.fillMaxSize(),
@@ -1123,9 +1492,10 @@ fun ResultScreen(result: FightResult?, onNext: () -> Unit, onMenu: () -> Unit) {
                     )
                 )
             )
+            if (teamRecord != null) Text(teamRecord, color = FL.Jade, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             val msg = when {
-                r.mode == GameMode.STORY && win && r.storyIndex + 1 >= ROSTER.size ->
+                r.mode == GameMode.STORY && win && r.storyIndex + 1 >= StoryCatalog.chapters.size ->
                     "You defeated every master. The arena is yours."
                 r.mode == GameMode.STORY && win ->
                     "Stage ${r.storyIndex + 1} cleared. The next rival is waiting."
@@ -1137,7 +1507,7 @@ fun ResultScreen(result: FightResult?, onNext: () -> Unit, onMenu: () -> Unit) {
             Spacer(Modifier.height(26.dp))
 
             val nextLabel = when {
-                r.mode == GameMode.STORY && win && r.storyIndex + 1 >= ROSTER.size -> "MAIN MENU"
+                r.mode == GameMode.STORY && win && r.storyIndex + 1 >= StoryCatalog.chapters.size -> "MAIN MENU"
                 r.mode == GameMode.STORY && win -> "NEXT STAGE"
                 r.mode == GameMode.STORY && !win -> "RETRY"
                 else -> "MAIN MENU"
