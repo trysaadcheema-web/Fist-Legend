@@ -3,11 +3,14 @@
 2D side-view fighting game (Shadow Fight style feel) built with Kotlin + Jetpack Compose Canvas.
 
 ## Features
-- 4 fighters with different styles: Kung Fu, Boxing, Muay Thai, Karate
+- 4 fighters with different styles: Kung Fu, Boxing, Muay Thai, Karate — each with a distinct look
 - Modes: Story, Versus CPU, Multiplayer (offline)
 - Multiplayer over Wi-Fi/Hotspot (TCP) or Bluetooth (RFCOMM) — no internet needed
 - Hand-to-hand combat only (punch, kick, block, special) — no guns
-- Smooth 60fps-style game loop with Canvas rendering
+- Spring-mass procedural skeleton animation (rigid-body feel, no static keyframes)
+- HD night-arena backdrop baked once into an offscreen bitmap and re-used every frame
+- Pooled particles, hit-stop, screen shake, knockback and launch physics
+- 60fps-style Canvas game loop, modern adaptive launcher icon
 - Landscape, fullscreen
 
 ## Build
