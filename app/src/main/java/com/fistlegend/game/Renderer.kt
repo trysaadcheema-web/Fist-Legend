@@ -5,6 +5,7 @@ import com.fistlegend.game.game.engine.Arena
 import com.fistlegend.game.game.engine.FighterDef
 import com.fistlegend.game.game.engine.FighterState
 import com.fistlegend.game.game.engine.GameEngine
+import com.fistlegend.game.game.engine.J
 
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset

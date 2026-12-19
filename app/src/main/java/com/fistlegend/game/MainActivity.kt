@@ -105,6 +105,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -1211,11 +1212,11 @@ fun FightScreen(
                     engine.shakeScale = screenShake.coerceIn(0f, 1f)
                     val local = input.value
                     val remote = p2Input.value
-                    engine.update(if (localControlsP1) local else remote, if (localControlsP1) remote else local)
+                    engine.update(dt, if (localControlsP1) local else remote, if (localControlsP1) remote else local)
                     if (lowEffects) engine.events.clear()
                     if (engine.p1.hp < oldP1Hp) {
                         sfx?.hit()
-                        if (hapticsEnabled) hapticView.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (hapticsEnabled) hapticView.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                     }
                     if (engine.p2.hp < oldP2Hp) sfx?.punch()
                     oldP1Hp = engine.p1.hp
@@ -1368,7 +1369,7 @@ fun FightControls(onInput: (InputState) -> Unit, accent: Color, uiScale: Float =
     Box(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.align(if (leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
-                .padding(horizontal = 22.dp * uiScale, bottom = 20.dp * uiScale),
+                .padding(horizontal = 22.dp * uiScale).padding(bottom = 20.dp * uiScale),
             horizontalArrangement = Arrangement.spacedBy(14.dp * uiScale),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1378,7 +1379,7 @@ fun FightControls(onInput: (InputState) -> Unit, accent: Color, uiScale: Float =
         }
 
         Column(
-            modifier = Modifier.align(if (leftHanded) Alignment.BottomStart else Alignment.BottomEnd).padding(horizontal = 22.dp * uiScale, bottom = 14.dp * uiScale),
+            modifier = Modifier.align(if (leftHanded) Alignment.BottomStart else Alignment.BottomEnd).padding(horizontal = 22.dp * uiScale).padding(bottom = 14.dp * uiScale),
             horizontalAlignment = Alignment.End
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp * uiScale)) {

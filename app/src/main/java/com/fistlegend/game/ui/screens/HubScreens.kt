@@ -213,7 +213,7 @@ fun GameHubScreen(
                     Screen.SKILLS -> SkillContent(player, scale, onSave)
                     Screen.STORE -> StoreContent(player, scale, onSave)
                     Screen.INVENTORY -> InventoryContent(player, scale, onSave)
-                    Screen.PROFILE -> ProfileContent(player, matchHistory, scale, onNavigate)
+                    Screen.PROFILE -> ProfileContent(player, matchHistory, scale, onNavigate, onSave)
                     Screen.SETTINGS -> SettingsContent(player, scale, onSave)
                     Screen.TOURNAMENT -> TournamentContent(player, scale, onSave)
                     else -> HomeContent(player, scale, onNavigate, onSave, onQuickFight, onTeamFight)
@@ -611,7 +611,7 @@ private fun ColumnScope.InventoryContent(p: PlayerSave, s: Float, save: (PlayerS
 }
 
 @Composable
-private fun ColumnScope.ProfileContent(p: PlayerSave, history: List<MatchHistoryEntity>, s: Float, nav: (Screen) -> Unit) {
+private fun ColumnScope.ProfileContent(p: PlayerSave, history: List<MatchHistoryEntity>, s: Float, nav: (Screen) -> Unit, save: (PlayerSave) -> Unit) {
     val total = p.wins + p.losses
     val stats = listOf("PLAYER LEVEL" to p.level.toString(), "RECORD" to "${p.wins} - ${p.losses}", "WIN RATE" to if (total == 0) "0%" else "${p.wins * 100 / total}%", "BEST COMBO" to "${p.bestCombo}", "FAVORITE STYLE" to (FightStyle.entries.firstOrNull { it.name.equals(p.styleId, true) }?.title ?: "Boxing"), "TRAINING SESSIONS" to p.trainingCount.toString())
     LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 150.dp), modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
